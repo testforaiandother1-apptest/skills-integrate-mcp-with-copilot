@@ -41,3 +41,6 @@ __pycache__
 
 # Env files
 .env
+
+# Teacher credentials (copy src/teachers.json.example and keep passwords local)
+/src/teachers.json
