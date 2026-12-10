@@ -5,19 +5,81 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse
+import json
 import os
+import secrets
 from pathlib import Path
+from typing import Optional
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import RedirectResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
 
 # Mount the static files directory
 current_dir = Path(__file__).parent
-app.mount("/static", StaticFiles(directory=os.path.join(Path(__file__).parent,
-          "static")), name="static")
+teachers_file = Path(os.environ.get("TEACHERS_FILE", current_dir / "teachers.json"))
+teacher_security = HTTPBasic(auto_error=False)
+app.mount("/static", StaticFiles(directory=os.path.join(current_dir, "static")),
+          name="static")
+
+
+def load_teacher_accounts() -> dict[str, str]:
+    try:
+        configuration = json.loads(teachers_file.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Teacher accounts are not configured.",
+        ) from error
+    except (OSError, json.JSONDecodeError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Teacher account configuration is unavailable.",
+        ) from error
+
+    teachers = configuration.get("teachers") if isinstance(configuration, dict) else None
+    if not isinstance(teachers, dict) or any(
+        not isinstance(username, str)
+        or not username
+        or ":" in username
+        or not isinstance(password, str)
+        or not password
+        for username, password in teachers.items()
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="Teacher account configuration is invalid.",
+        )
+
+    return teachers
+
+
+def authenticate_teacher(
+    credentials: Optional[HTTPBasicCredentials] = Depends(teacher_security),
+) -> str:
+    if credentials is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Teacher login required.",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+
+    password = load_teacher_accounts().get(credentials.username)
+    if password is None or not secrets.compare_digest(
+        password.encode("utf-8"),
+        credentials.password.encode("utf-8"),
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid teacher username or password.",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+
+    return credentials.username
 
 # In-memory activity database
 activities = {
@@ -88,8 +150,17 @@ def get_activities():
     return activities
 
 
+@app.post("/auth/login")
+def login(teacher: str = Depends(authenticate_teacher)):
+    return {"username": teacher}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(
+    activity_name: str,
+    email: str,
+    teacher: str = Depends(authenticate_teacher),
+):
     """Sign up a student for an activity"""
     # Validate activity exists
     if activity_name not in activities:
@@ -111,7 +182,11 @@ def signup_for_activity(activity_name: str, email: str):
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(
+    activity_name: str,
+    email: str,
+    teacher: str = Depends(authenticate_teacher),
+):
     """Unregister a student from an activity"""
     # Validate activity exists
     if activity_name not in activities:
